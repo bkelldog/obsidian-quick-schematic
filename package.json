@@ -1,6 +1,6 @@
 {
   "name": "quick-schematic",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Obsidian plugin: show KiCad schematics in schematic code blocks, as SVG coloured by the theme.",
   "private": true,
   "type": "module",

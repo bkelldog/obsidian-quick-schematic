@@ -1,7 +1,9 @@
 // Runs KiCad to export a schematic as SVG, and keeps that export next to the
 // schematic as a hidden file (rc-filter.kicad_sch → .rc-filter.kicad_sch.svg)
 // so places without KiCad (the GitHub Pages build, Obsidian on a phone) can
-// show it. Needs Node: the Quartz build, or Obsidian on desktop.
+// show it. A schematic downloaded from a URL (remote.ts) is exported from its
+// text instead, and its export cached wherever the caller says. Needs Node:
+// the Quartz build, or Obsidian on desktop.
 //
 // The cached file is KiCad's export as it came out, under one comment line
 // naming the hash of the schematic and theme it was made from (theme.ts).
@@ -25,8 +27,13 @@ export function exportHash(schematicText: string): string {
 
 /** The cached export, and whether it was made from this version of the schematic. */
 export function readCache(schematic: string, hash: string): { raw: string; fresh: boolean } | null {
+  return readCacheFile(cachePath(schematic), hash)
+}
+
+/** The same, for a cache file kept anywhere. */
+export function readCacheFile(cacheFile: string, hash: string): { raw: string; fresh: boolean } | null {
   try {
-    return parseCache(fs.readFileSync(cachePath(schematic), "utf8"), hash)
+    return parseCache(fs.readFileSync(cacheFile, "utf8"), hash)
   } catch {
     return null
   }
@@ -115,8 +122,8 @@ function makeScratch() {
   return fs.mkdtempSync(path.join(dir, "quick-schematic-"))
 }
 
-/** Reads what KiCad wrote, and caches it next to the schematic. */
-function collect(scratch: string, schematic: string, hash: string): string {
+/** Reads what KiCad wrote, and caches it in cacheFile (unless null). */
+function collect(scratch: string, schematic: string, hash: string, cacheFile: string | null): string {
   const svgs = fs.readdirSync(scratch).filter((f) => f.endsWith(".svg"))
   const name = path.basename(schematic, ".kicad_sch") + ".svg"
   const file = svgs.includes(name) ? name : svgs[0]
@@ -124,10 +131,16 @@ function collect(scratch: string, schematic: string, hash: string): string {
   const raw = fs.readFileSync(path.join(scratch, file), "utf8")
     // KiCad stamps the date; leave it out so re-exports don't churn in git.
     .replace(/<title>[\s\S]*?<\/title>/, "")
-  try {
-    fs.writeFileSync(cachePath(schematic), cacheHeader(hash) + raw)
-  } catch {}
+  if (cacheFile) writeCache(cacheFile, hash, raw)
   return raw
+}
+
+/** Saves an export in the cache format, making its folder if need be. Best effort. */
+export function writeCache(cacheFile: string, hash: string, raw: string) {
+  try {
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true })
+    fs.writeFileSync(cacheFile, cacheHeader(hash) + raw)
+  } catch {}
 }
 
 function failure(e: any): Error {
@@ -136,14 +149,28 @@ function failure(e: any): Error {
   return new Error(`KiCad couldn't export it: ${detail.split("\n").pop()}`)
 }
 
-/** Exports the schematic's first sheet with KiCad, and caches the result. */
-export function exportSchematic(schematic: string, hash: string, kicadCli?: string): string {
+/** Puts a downloaded schematic's text in a scratch folder, for KiCad to read. */
+function stage(scratch: string, text: string, fileName: string): string {
+  const dir = path.join(scratch, "in")
+  fs.mkdirSync(dir)
+  const schematic = path.join(dir, path.basename(fileName))
+  fs.writeFileSync(schematic, text)
+  return schematic
+}
+
+/**
+ * Exports the schematic's first sheet with KiCad, and caches the result: next
+ * to the schematic unless cacheFile says elsewhere (null: not at all).
+ */
+export function exportSchematic(schematic: string, hash: string, kicadCli?: string, cacheFile: string | null = cachePath(schematic)): string {
   const cli = findKicadCli(kicadCli)
   installTheme(cli)
   const scratch = makeScratch()
+  const out = path.join(scratch, "out")
+  fs.mkdirSync(out)
   try {
-    execFileSync(cli.cmd, exportArgs(cli, scratch, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 120000, windowsHide: true })
-    return collect(scratch, schematic, hash)
+    execFileSync(cli.cmd, exportArgs(cli, out, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 120000, windowsHide: true })
+    return collect(out, schematic, hash, cacheFile)
   } catch (e) {
     throw failure(e)
   } finally {
@@ -152,13 +179,54 @@ export function exportSchematic(schematic: string, hash: string, kicadCli?: stri
 }
 
 /** The same, without blocking while KiCad runs (for Obsidian). */
-export async function exportSchematicAsync(schematic: string, hash: string, kicadCli?: string): Promise<string> {
+export async function exportSchematicAsync(schematic: string, hash: string, kicadCli?: string, cacheFile: string | null = cachePath(schematic)): Promise<string> {
   const cli = findKicadCli(kicadCli)
   installTheme(cli)
   const scratch = makeScratch()
+  const out = path.join(scratch, "out")
+  fs.mkdirSync(out)
   try {
-    await promisify(execFile)(cli.cmd, exportArgs(cli, scratch, schematic), { timeout: 120000, windowsHide: true })
-    return collect(scratch, schematic, hash)
+    await promisify(execFile)(cli.cmd, exportArgs(cli, out, schematic), { timeout: 120000, windowsHide: true })
+    return collect(out, schematic, hash, cacheFile)
+  } catch (e) {
+    throw failure(e)
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Exports a schematic given as text (a download), named fileName, and caches
+ * the result in cacheFile unless that's null.
+ */
+export function exportText(text: string, fileName: string, hash: string, kicadCli?: string, cacheFile: string | null = null): string {
+  const cli = findKicadCli(kicadCli)
+  installTheme(cli)
+  const scratch = makeScratch()
+  const out = path.join(scratch, "out")
+  fs.mkdirSync(out)
+  try {
+    const schematic = stage(scratch, text, fileName)
+    execFileSync(cli.cmd, exportArgs(cli, out, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 120000, windowsHide: true })
+    return collect(out, schematic, hash, cacheFile)
+  } catch (e) {
+    throw failure(e)
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+/** The same, without blocking while KiCad runs (for Obsidian, which caches it itself). */
+export async function exportTextAsync(text: string, fileName: string, kicadCli?: string): Promise<string> {
+  const cli = findKicadCli(kicadCli)
+  installTheme(cli)
+  const scratch = makeScratch()
+  const out = path.join(scratch, "out")
+  fs.mkdirSync(out)
+  try {
+    const schematic = stage(scratch, text, fileName)
+    await promisify(execFile)(cli.cmd, exportArgs(cli, out, schematic), { timeout: 120000, windowsHide: true })
+    return collect(out, schematic, "", null)
   } catch (e) {
     throw failure(e)
   } finally {

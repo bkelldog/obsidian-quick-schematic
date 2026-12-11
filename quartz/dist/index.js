@@ -361,8 +361,11 @@ function exportHash(schematicText) {
   return createHash("sha256").update(hashInput(schematicText)).digest("hex").slice(0, 16);
 }
 function readCache(schematic, hash) {
+  return readCacheFile(cachePath(schematic), hash);
+}
+function readCacheFile(cacheFile, hash) {
   try {
-    return parseCache(fs.readFileSync(cachePath(schematic), "utf8"), hash);
+    return parseCache(fs.readFileSync(cacheFile, "utf8"), hash);
   } catch {
     return null;
   }
@@ -442,30 +445,59 @@ function makeScratch() {
   fs.mkdirSync(dir, { recursive: true });
   return fs.mkdtempSync(path.join(dir, "quick-schematic-"));
 }
-function collect(scratch, schematic, hash) {
+function collect(scratch, schematic, hash, cacheFile) {
   const svgs = fs.readdirSync(scratch).filter((f) => f.endsWith(".svg"));
   const name = path.basename(schematic, ".kicad_sch") + ".svg";
   const file = svgs.includes(name) ? name : svgs[0];
   if (!file) throw new Error("KiCad exported no SVG");
   const raw = fs.readFileSync(path.join(scratch, file), "utf8").replace(/<title>[\s\S]*?<\/title>/, "");
+  if (cacheFile) writeCache(cacheFile, hash, raw);
+  return raw;
+}
+function writeCache(cacheFile, hash, raw) {
   try {
-    fs.writeFileSync(cachePath(schematic), cacheHeader(hash) + raw);
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+    fs.writeFileSync(cacheFile, cacheHeader(hash) + raw);
   } catch {
   }
-  return raw;
 }
 function failure(e) {
   if (e instanceof KicadMissing) return e;
   const detail = e?.stderr?.toString().trim() || e?.message || String(e);
   return new Error(`KiCad couldn't export it: ${detail.split("\n").pop()}`);
 }
-function exportSchematic(schematic, hash, kicadCli) {
+function stage(scratch, text, fileName) {
+  const dir = path.join(scratch, "in");
+  fs.mkdirSync(dir);
+  const schematic = path.join(dir, path.basename(fileName));
+  fs.writeFileSync(schematic, text);
+  return schematic;
+}
+function exportSchematic(schematic, hash, kicadCli, cacheFile = cachePath(schematic)) {
   const cli = findKicadCli(kicadCli);
   installTheme(cli);
   const scratch = makeScratch();
+  const out = path.join(scratch, "out");
+  fs.mkdirSync(out);
   try {
-    execFileSync(cli.cmd, exportArgs(cli, scratch, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 12e4, windowsHide: true });
-    return collect(scratch, schematic, hash);
+    execFileSync(cli.cmd, exportArgs(cli, out, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 12e4, windowsHide: true });
+    return collect(out, schematic, hash, cacheFile);
+  } catch (e) {
+    throw failure(e);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+function exportText(text, fileName, hash, kicadCli, cacheFile = null) {
+  const cli = findKicadCli(kicadCli);
+  installTheme(cli);
+  const scratch = makeScratch();
+  const out = path.join(scratch, "out");
+  fs.mkdirSync(out);
+  try {
+    const schematic = stage(scratch, text, fileName);
+    execFileSync(cli.cmd, exportArgs(cli, out, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 12e4, windowsHide: true });
+    return collect(out, schematic, hash, cacheFile);
   } catch (e) {
     throw failure(e);
   } finally {
@@ -480,6 +512,47 @@ function isFlatpakWrapper(cmd) {
   } catch {
     return false;
   }
+}
+
+// src/core/remote.ts
+var isUrl = (name) => /^https?:\/\/\S+$/i.test(name.trim());
+function downloadUrl(url) {
+  const u = url.trim();
+  const github = u.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/(.+)$/i);
+  if (github) return `https://raw.githubusercontent.com/${github[1]}/${github[2]}/${github[3]}`;
+  return u.replace(/^(https?:\/\/[^/]*gitlab[^/]*\/.+?)\/-\/blob\//i, "$1/-/raw/");
+}
+function remoteFileName(url) {
+  const pathname = url.trim().replace(/[?#].*$/, "").replace(/^https?:\/\/[^/]*/i, "");
+  let name = pathname.split("/").filter(Boolean).pop() ?? "schematic";
+  try {
+    name = decodeURIComponent(name);
+  } catch {
+  }
+  name = name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_");
+  return name.endsWith(".kicad_sch") ? name : `${name || "schematic"}.kicad_sch`;
+}
+function remoteCacheName(url) {
+  return `${remoteFileName(url).replace(/\.kicad_sch$/, "")}-${hashString(url.trim())}.svg`;
+}
+function checkSchematic(text, url) {
+  if (!/^\s*\(kicad_sch[\s)]/.test(text)) {
+    throw new Error(`${url} isn't a KiCad schematic (is it a link to a web page instead of the file?)`);
+  }
+  return text;
+}
+var MAX_SCHEMATIC_BYTES = 20 * 1024 * 1024;
+function hashString(text) {
+  let h1 = 3735928559;
+  let h2 = 1103547991;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ h1 >>> 16, 2246822507) ^ Math.imul(h2 ^ h2 >>> 13, 3266489909);
+  h2 = Math.imul(h2 ^ h2 >>> 16, 2246822507) ^ Math.imul(h1 ^ h1 >>> 13, 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, "0");
 }
 
 // src/core/svg.ts
@@ -586,6 +659,7 @@ var escapeAttr = (s) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace
 
 // src/quartz/remark.ts
 var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+var defaultCacheDir = () => path2.join(process.cwd(), ".quartz-cache", "quick-schematic");
 var vaultIndex = /* @__PURE__ */ new Map();
 function findByName(root, name) {
   if (!vaultIndex.has(root)) {
@@ -612,55 +686,106 @@ function resolveFile(name, notePath, vaultRoot) {
   const candidates = [path2.resolve(path2.dirname(notePath), withExt), path2.resolve(vaultRoot, withExt)];
   return candidates.find((p) => fs2.existsSync(p)) ?? findByName(vaultRoot, withExt);
 }
+var downloads = /* @__PURE__ */ new Map();
+function download(url) {
+  const seen = downloads.get(url);
+  if (seen && Date.now() - seen.at < 6e4) return seen.text;
+  const text = (async () => {
+    const res = await fetch(downloadUrl(url), { signal: AbortSignal.timeout(3e4), redirect: "follow" });
+    if (!res.ok) throw new Error(`downloading it failed (${res.status} ${res.statusText})`);
+    const length = Number(res.headers.get("content-length") ?? 0);
+    if (length > MAX_SCHEMATIC_BYTES) throw new Error(`it's ${Math.round(length / 1e6)} MB, too big to be a schematic`);
+    return checkSchematic(await res.text(), url);
+  })();
+  downloads.set(url, { at: Date.now(), text });
+  text.catch(() => downloads.delete(url));
+  return text;
+}
 var errorHtml = (message) => `<div class="quick-schematic"><div class="quick-schematic-error">${esc(message)}</div></div>`;
-function schematicHtml(source, notePath, vaultRoot) {
-  const block = readBlock(source);
-  if (!block.file) return { html: errorHtml("Schematic: no file named."), errors: ["no file named"] };
-  const file = resolveFile(block.file, notePath, vaultRoot);
-  if (!file) {
-    const message = `Schematic: ${block.file} wasn't found.`;
-    return { html: errorHtml(message), errors: [message] };
-  }
+function drawLocal(name, file) {
   const text = fs2.readFileSync(file, "utf8");
   const hash = exportHash(text);
   const cached = readCache(file, hash);
-  const errors = [];
-  let raw = cached?.fresh ? cached.raw : null;
-  if (raw === null) {
-    try {
-      raw = exportSchematic(file, hash);
-    } catch (e) {
-      if (e instanceof KicadMissing && cached) {
-        raw = cached.raw;
-        errors.push(`${block.file} changed since it was last exported, and ${e.message}; showing the old export`);
-      } else {
-        const why = e instanceof KicadMissing ? `${e.message}, and it has never been exported` : e.message;
-        const message = `Schematic: ${block.file}: ${why}.`;
-        return { html: errorHtml(message), errors: [message] };
-      }
+  if (cached?.fresh) return { raw: cached.raw, text, errors: [] };
+  try {
+    return { raw: exportSchematic(file, hash), text, errors: [] };
+  } catch (e) {
+    if (e instanceof KicadMissing && cached) {
+      return { raw: cached.raw, text, errors: [`${name} changed since it was last exported, and ${e.message}; showing the old export`] };
     }
+    const why = e instanceof KicadMissing ? `${e.message}, and it has never been exported` : e.message;
+    return { error: `Schematic: ${name}: ${why}.` };
   }
-  const title = schematicTitle(text);
-  const { svg, untagged } = styleSchematicSvg(raw, block.caption ?? title ?? path2.basename(file, ".kicad_sch"));
+}
+async function drawRemote(url, cacheDir) {
+  const cacheFile = path2.join(cacheDir, remoteCacheName(url));
+  let text;
+  try {
+    text = await download(url);
+  } catch (e) {
+    const cached2 = readCacheFile(cacheFile, "");
+    const why = e.message;
+    if (cached2) return { raw: cached2.raw, errors: [`${url}: ${why}; showing the last export`] };
+    return { error: `Schematic: ${url}: ${why}.` };
+  }
+  const hash = exportHash(text);
+  const cached = readCacheFile(cacheFile, hash);
+  if (cached?.fresh) return { raw: cached.raw, text, errors: [] };
+  try {
+    return { raw: exportText(text, remoteFileName(url), hash, void 0, cacheFile), text, errors: [] };
+  } catch (e) {
+    if (e instanceof KicadMissing && cached) {
+      return { raw: cached.raw, text, errors: [`${url} changed since it was last exported, and ${e.message}; showing the old export`] };
+    }
+    const why = e instanceof KicadMissing ? `${e.message}, and it has never been exported here` : e.message;
+    return { error: `Schematic: ${url}: ${why}.` };
+  }
+}
+async function schematicHtml(source, notePath, vaultRoot, options = {}) {
+  const block = readBlock(source);
+  if (!block.file) return { html: errorHtml("Schematic: no file named."), errors: ["no file named"] };
+  let drawn;
+  let fallbackTitle;
+  if (isUrl(block.file)) {
+    drawn = await drawRemote(block.file.trim(), options.cacheDir ?? defaultCacheDir());
+    fallbackTitle = remoteFileName(block.file).replace(/\.kicad_sch$/, "");
+  } else {
+    const file = resolveFile(block.file, notePath, vaultRoot);
+    if (!file) {
+      const message = `Schematic: ${block.file} wasn't found.`;
+      return { html: errorHtml(message), errors: [message] };
+    }
+    drawn = drawLocal(block.file, file);
+    fallbackTitle = path2.basename(file, ".kicad_sch");
+  }
+  if ("error" in drawn) return { html: errorHtml(drawn.error), errors: [drawn.error] };
+  const title = drawn.text === void 0 ? void 0 : schematicTitle(drawn.text);
+  const { svg, untagged } = styleSchematicSvg(drawn.raw, block.caption ?? title ?? fallbackTitle);
+  const errors = [...drawn.errors];
   if (untagged.length) errors.push(`${block.file}: colours set in the schematic kept as they are: ${untagged.join(", ")}`);
   const caption = block.caption ? `<figcaption>${esc(block.caption)}</figcaption>` : "";
   return { html: `<figure class="quick-schematic">${svg}${caption}</figure>`, errors };
 }
-function remarkQuickSchematic() {
-  return (tree, file) => {
+function remarkQuickSchematic(options = {}) {
+  return async (tree, file) => {
     const notePath = path2.resolve(String(file.data?.filePath ?? file.path ?? "."));
     const relative = String(file.data?.relativePath ?? "");
     const vaultRoot = relative && notePath.endsWith(path2.normalize(relative)) ? notePath.slice(0, notePath.length - path2.normalize(relative).length) : path2.dirname(notePath);
+    const nodes = [];
     visit(tree, "code", (node) => {
-      if (node.lang !== "schematic") return;
-      const { html, errors } = schematicHtml(node.value, notePath, vaultRoot);
-      for (const error of errors) console.warn(`Quick Schematic: ${file.data?.slug ?? file.path}: ${error}`);
-      const replaced = node;
-      replaced.type = "html";
-      replaced.value = html;
-      delete replaced.lang;
-      delete replaced.meta;
+      if (node.lang === "schematic") nodes.push(node);
     });
+    await Promise.all(
+      nodes.map(async (node) => {
+        const { html, errors } = await schematicHtml(node.value, notePath, vaultRoot, options);
+        for (const error of errors) console.warn(`Quick Schematic: ${file.data?.slug ?? file.path}: ${error}`);
+        const replaced = node;
+        replaced.type = "html";
+        replaced.value = html;
+        delete replaced.lang;
+        delete replaced.meta;
+      })
+    );
   };
 }
 
@@ -720,10 +845,10 @@ var QUICK_SCHEMATIC_CSS = [
     `.quick-schematic-svg .sch-${entry}-fill { fill: ${colour}; }`
   ])
 ].join("\n");
-function QuickSchematic() {
+function QuickSchematic(options = {}) {
   return {
     name: "QuickSchematic",
-    markdownPlugins: () => [remarkQuickSchematic],
+    markdownPlugins: () => [[remarkQuickSchematic, options]],
     externalResources: () => ({ css: [{ content: QUICK_SCHEMATIC_CSS, inline: true }] })
   };
 }

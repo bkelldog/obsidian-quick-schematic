@@ -11,11 +11,16 @@
 // build reads. On desktop a stale or missing export is redone with kicad-cli;
 // on mobile the cached one is shown. Saving the schematic in KiCad redraws
 // every block that shows it.
+//
+// file: can also be a URL (core/remote.ts). The schematic is downloaded when
+// the note is drawn, and its export cached in this plugin's folder
+// (.obsidian/plugins/quick-schematic/cache/), so nothing is added to the vault.
 
-import { FileSystemAdapter, MarkdownRenderChild, Platform, Plugin, PluginSettingTab, Setting, TAbstractFile, TFile, normalizePath } from "obsidian"
+import { FileSystemAdapter, MarkdownRenderChild, Platform, Plugin, PluginSettingTab, Setting, TAbstractFile, TFile, normalizePath, requestUrl } from "obsidian"
 import { readBlock, schematicTitle } from "./core/block.ts"
 import { styleSchematicSvg } from "./core/svg.ts"
-import { cacheName, hashInput, parseCache } from "./core/theme.ts"
+import { checkSchematic, downloadUrl, isUrl, MAX_SCHEMATIC_BYTES, remoteCacheName, remoteFileName } from "./core/remote.ts"
+import { cacheHeader, cacheName, hashInput, parseCache } from "./core/theme.ts"
 
 interface Settings {
   /** Path to kicad-cli, when it isn't found on its own. */
@@ -46,6 +51,62 @@ export default class QuickSchematicPlugin extends Plugin {
         const { exportSchematicAsync } = await import("./core/export.ts")
         const adapter = this.app.vault.adapter as FileSystemAdapter
         return exportSchematicAsync(adapter.getFullPath(file.path), hash, this.settings.kicadCli || undefined)
+      })().finally(() => this.exporting.delete(key))
+      this.exporting.set(key, job)
+    }
+    return job
+  }
+
+  /** Downloads shared by every block naming the same URL, for half a minute. */
+  downloads = new Map<string, { at: number; text: Promise<string> }>()
+
+  download(url: string): Promise<string> {
+    const seen = this.downloads.get(url)
+    if (seen && Date.now() - seen.at < 30_000) return seen.text
+    const text = (async () => {
+      const res = await requestUrl({ url: downloadUrl(url), throw: false })
+      if (res.status >= 400) throw new Error(`downloading it failed (${res.status})`)
+      const body = res.text
+      if (body.length > MAX_SCHEMATIC_BYTES) throw new Error("it's too big to be a schematic")
+      return checkSchematic(body, url)
+    })()
+    this.downloads.set(url, { at: Date.now(), text })
+    text.catch(() => this.downloads.delete(url))
+    return text
+  }
+
+  /** Where exports of schematics given by URL are kept: this plugin's folder, outside the notes. */
+  remoteCachePath(url: string): string {
+    const dir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`
+    return normalizePath(`${dir}/cache/${remoteCacheName(url)}`)
+  }
+
+  async readRemoteCache(url: string, hash: string): Promise<{ raw: string; fresh: boolean } | null> {
+    const file = this.remoteCachePath(url)
+    const adapter = this.app.vault.adapter
+    try {
+      return (await adapter.exists(file)) ? parseCache(await adapter.read(file), hash) : null
+    } catch {
+      return null
+    }
+  }
+
+  /** Runs KiCad on a downloaded schematic (desktop only), and caches the export. */
+  exportRemote(url: string, text: string, hash: string): Promise<string> {
+    const key = `${url}\0${hash}`
+    let job = this.exporting.get(key)
+    if (!job) {
+      job = (async () => {
+        const { exportTextAsync } = await import("./core/export.ts")
+        const raw = await exportTextAsync(text, remoteFileName(url), this.settings.kicadCli || undefined)
+        const file = this.remoteCachePath(url)
+        const adapter = this.app.vault.adapter
+        try {
+          const dir = file.slice(0, file.lastIndexOf("/"))
+          if (!(await adapter.exists(dir))) await adapter.mkdir(dir)
+          await adapter.write(file, cacheHeader(hash) + raw)
+        } catch {}
+        return raw
       })().finally(() => this.exporting.delete(key))
       this.exporting.set(key, job)
     }
@@ -89,6 +150,7 @@ class SchematicBlock extends MarkdownRenderChild {
     const app = this.plugin.app
     const block = readBlock(this.source)
     if (!block.file) return this.error("Schematic: no file named.")
+    if (isUrl(block.file)) return this.drawRemote(block.file.trim(), block.caption, current)
 
     const file = this.resolve(block.file)
     this.shown = file?.path ?? null
@@ -119,6 +181,52 @@ class SchematicBlock extends MarkdownRenderChild {
       const message = (e as Error).message
       if (cached) this.show(cached.raw, title, block.caption, `Showing an older export. ${message}.`)
       else this.error(`Schematic: ${block.file}: ${message}.`)
+    }
+  }
+
+  /** A schematic given by URL: the last export at once, then the current one once downloaded. */
+  private async drawRemote(url: string, caption: string | undefined, current: () => boolean) {
+    const plugin = this.plugin
+    // Not a vault file, so no vault change concerns this block.
+    this.shown = url
+    const fallback = remoteFileName(url).replace(/\.kicad_sch$/, "")
+
+    const last = await plugin.readRemoteCache(url, "")
+    if (!current()) return
+    if (last) this.show(last.raw, caption ?? fallback, caption)
+    else this.status("Downloading the schematic…")
+
+    let text: string
+    try {
+      text = await plugin.download(url)
+    } catch (e) {
+      if (!current()) return
+      const message = (e as Error).message
+      if (last) return this.show(last.raw, caption ?? fallback, caption, `Couldn't download it (${message}); showing the last export.`)
+      return this.error(`Schematic: ${url}: ${message}.`)
+    }
+    const hash = await sha256(hashInput(text))
+    const cached = await plugin.readRemoteCache(url, hash)
+    if (!current()) return
+
+    const title = caption ?? schematicTitle(text) ?? fallback
+    if (cached?.fresh) return this.show(cached.raw, title, caption)
+
+    if (!Platform.isDesktopApp) {
+      if (cached) return this.show(cached.raw, title, caption, "Changed since it was last exported; open it on a computer with KiCad to update.")
+      return this.error(`Schematic: ${url} hasn't been exported on this device yet; open this note on a computer with KiCad.`)
+    }
+
+    if (cached) this.show(cached.raw, title, caption, "Updating from KiCad…")
+    else this.status("Exporting from KiCad…")
+    try {
+      const raw = await plugin.exportRemote(url, text, hash)
+      if (current()) this.show(raw, title, caption)
+    } catch (e) {
+      if (!current()) return
+      const message = (e as Error).message
+      if (cached) this.show(cached.raw, title, caption, `Showing an older export. ${message}.`)
+      else this.error(`Schematic: ${url}: ${message}.`)
     }
   }
 

@@ -5,11 +5,13 @@
 //   - source:
 //       repo: github:bkelldog/obsidian-quick-schematic
 //       subdir: quartz
-//       ref: "0.2.0"
+//       ref: "0.3.0"
 //       name: quick-schematic
 //     enabled: true
+//     options:
+//       cacheDir: .quartz-cache/quick-schematic   # optional: where exports of schematics given by URL are kept
 
-import { remarkQuickSchematic } from "./remark.ts"
+import { remarkQuickSchematic, type Options } from "./remark.ts"
 
 // KiCad theme entry → site colour, for both stroke and fill. Every drawn
 // element carries a class named after its entry: sch-<entry> for its stroke,
@@ -74,12 +76,12 @@ export const QUICK_SCHEMATIC_CSS = [
   ]),
 ].join("\n")
 
-export default function QuickSchematic() {
+export default function QuickSchematic(options: Options = {}) {
   return {
     name: "QuickSchematic",
-    markdownPlugins: () => [remarkQuickSchematic],
+    markdownPlugins: () => [[remarkQuickSchematic, options] as const],
     externalResources: () => ({ css: [{ content: QUICK_SCHEMATIC_CSS, inline: true }] }),
   }
 }
 
-export { remarkQuickSchematic, schematicHtml } from "./remark.ts"
+export { remarkQuickSchematic, schematicHtml, type Options } from "./remark.ts"

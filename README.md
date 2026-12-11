@@ -14,6 +14,8 @@ caption: First-order RC low-pass filter
 
 - `file:` is found like a link: next to the note first, then by name anywhere in
   the vault. A bare line, `rc-low-pass` or `[[rc-low-pass]]`, works too.
+- `file:` can also be a URL, to keep schematics out of the vault (see
+  [Schematics at a URL](#schematics-at-a-url)).
 - `caption:` is optional.
 - Only the first sheet is drawn, cropped to the drawing.
 
@@ -37,6 +39,34 @@ these along with the schematics.
   settings if it isn't found.
 - **Mobile, and sites built without KiCad:** show the cached export, with a
   note if the schematic has changed since.
+
+## Schematics at a URL
+
+````markdown
+```schematic
+file: https://assets.example.com/circuits/lc-tank.kicad_sch
+caption: LC tank
+```
+````
+
+The schematic is downloaded whenever it's drawn: by Obsidian when the note
+opens, by Quartz when the site is built. Its export is cached outside the vault,
+so the vault gets no files for it:
+
+- **Obsidian:** in the plugin's folder, `.obsidian/plugins/quick-schematic/cache/`.
+  The last export shows at once, then is replaced if the schematic has changed.
+  Offline, the last export is shown with a note. On mobile, which can't run
+  KiCad, a schematic shows once a desktop has exported it and the plugin's
+  folder has synced; otherwise a note says to open it on a computer with KiCad.
+- **Quartz:** in `.quartz-cache/quick-schematic/` in the Quartz folder (set
+  `cacheDir` to change it). The build machine needs KiCad, since nothing is
+  committed for these schematics. If a download fails, the last export is used
+  with a warning in the build log.
+
+Any address that serves the file works: an R2 or S3 bucket, a web server, or a
+repository. A link to a file's page on GitHub or GitLab (`.../blob/...`) is
+turned into the link to the file itself. Only single-sheet schematics work
+from a URL, since the files of sub-sheets aren't downloaded.
 
 ## Install in Obsidian
 
@@ -73,14 +103,25 @@ plugins:
   - source:
       repo: github:bkelldog/obsidian-quick-schematic
       subdir: quartz
-      ref: "0.2.0"        # a release tag, so the site changes only when you move it
+      ref: "0.3.0"        # a release tag, so the site changes only when you move it
       name: quick-schematic
     enabled: true
+    options:
+      cacheDir: .quartz-cache/quick-schematic   # optional: where exports of schematics at a URL are kept
 ```
 
 It draws every `schematic` block when the site is built, from the cached
 exports (or with KiCad, if the build machine has it), and adds styles that
-colour schematics from Quartz's theme.
+colour schematics from Quartz's theme. To draw schematics given by URL, the
+build machine needs `kicad-cli`; on GitHub Actions (Ubuntu):
+
+```yaml
+- name: Install KiCad (kicad-cli)
+  run: |
+    sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
+    sudo apt-get update -q
+    sudo apt-get install -y -q --no-install-recommends kicad
+```
 
 ## Development
 
@@ -110,7 +151,8 @@ git push --follow-tags
 
 `npm version` sets the version in `package.json`, `manifest.json`,
 `quartz/package.json` and `versions.json`, commits, and tags the commit
-`0.2.0` (no leading `v`, as Obsidian expects). Pushing the tag runs
+`0.2.0` (no leading `v`, as Obsidian expects; `.npmrc` sets this, and the
+release workflow ignores tags that start with `v`). Pushing the tag runs
 `.github/workflows/release.yml`, which checks the versions match, runs the
 tests, builds, and publishes a GitHub release with `main.js`, `manifest.json`
 and `styles.css` attached. BRAT picks up the release; a Quartz site picks it

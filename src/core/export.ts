@@ -88,7 +88,56 @@ function findKicadCli(given?: string): KicadCli {
   throw new KicadMissing("kicad-cli wasn't found (give its path in KICAD_CLI or the plugin's settings)")
 }
 
-/** KiCad only takes themes by name, from its config folder, so put ours there. */
+/**
+ * How kicad-cli is run: with a settings folder of the plugin's own
+ * (KICAD_CONFIG_HOME), holding the colour theme (KiCad only takes themes by
+ * name, from its settings folder) and empty library tables. kicad-cli won't
+ * load a schematic without global symbol and footprint library tables, which a
+ * KiCad that has never been opened (a build server) doesn't have, and a
+ * schematic carries its own symbols anyway. The user's KiCad settings are left
+ * alone, and every machine exports alike.
+ *
+ * A ~/.local/bin wrapper around the flatpak can't be handed the variable, so
+ * for one the theme goes into KiCad's own settings folder, as before.
+ */
+interface KicadRun {
+  cmd: string
+  args: string[]
+  env: NodeJS.ProcessEnv
+}
+
+const EMPTY_TABLES: Record<string, string> = {
+  "sym-lib-table": "(sym_lib_table\n  (version 7)\n)\n",
+  "fp-lib-table": "(fp_lib_table\n  (version 7)\n)\n",
+}
+
+/** Under the home folder, which the KiCad flatpak can see. */
+export const kicadConfigDir = () => path.join(os.homedir(), ".cache", "quick-schematic", "kicad-config")
+
+function setUpKicad(cli: KicadCli): KicadRun {
+  if (cli.args.length === 0 && isFlatpakWrapper(cli.cmd)) {
+    installTheme(cli)
+    return { cmd: cli.cmd, args: [], env: process.env }
+  }
+  const dir = kicadConfigDir()
+  const versionDir = path.join(dir, cli.version)
+  writeIfChanged(path.join(versionDir, "colors", `${THEME_NAME}.json`), THEME_JSON)
+  for (const [name, table] of Object.entries(EMPTY_TABLES)) {
+    const file = path.join(versionDir, name)
+    if (!fs.existsSync(file)) writeIfChanged(file, table)
+  }
+  // flatpak run passes no variables into the sandbox unless told to.
+  const args = cli.args.length > 0 ? [cli.args[0], `--env=KICAD_CONFIG_HOME=${dir}`, ...cli.args.slice(1)] : []
+  return { cmd: cli.cmd, args, env: { ...process.env, KICAD_CONFIG_HOME: dir } }
+}
+
+function writeIfChanged(file: string, text: string) {
+  if (fs.existsSync(file) && fs.readFileSync(file, "utf8") === text) return
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, text)
+}
+
+/** For a flatpak wrapper only: the theme, in KiCad's own settings folder. */
 function installTheme(cli: KicadCli) {
   const home = os.homedir()
   const native =
@@ -110,8 +159,8 @@ function installTheme(cli: KicadCli) {
   }
 }
 
-function exportArgs(cli: KicadCli, scratch: string, schematic: string) {
-  return [...cli.args, "sch", "export", "svg", "--exclude-drawing-sheet", "--no-background-color",
+function exportArgs(run: KicadRun, scratch: string, schematic: string) {
+  return [...run.args, "sch", "export", "svg", "--exclude-drawing-sheet", "--no-background-color",
     "--theme", THEME_NAME, "--pages", "1", "--output", scratch, schematic]
 }
 
@@ -163,13 +212,12 @@ function stage(scratch: string, text: string, fileName: string): string {
  * to the schematic unless cacheFile says elsewhere (null: not at all).
  */
 export function exportSchematic(schematic: string, hash: string, kicadCli?: string, cacheFile: string | null = cachePath(schematic)): string {
-  const cli = findKicadCli(kicadCli)
-  installTheme(cli)
+  const run = setUpKicad(findKicadCli(kicadCli))
   const scratch = makeScratch()
   const out = path.join(scratch, "out")
   fs.mkdirSync(out)
   try {
-    execFileSync(cli.cmd, exportArgs(cli, out, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 120000, windowsHide: true })
+    execFileSync(run.cmd, exportArgs(run, out, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 120000, windowsHide: true, env: run.env })
     return collect(out, schematic, hash, cacheFile)
   } catch (e) {
     throw failure(e)
@@ -180,13 +228,12 @@ export function exportSchematic(schematic: string, hash: string, kicadCli?: stri
 
 /** The same, without blocking while KiCad runs (for Obsidian). */
 export async function exportSchematicAsync(schematic: string, hash: string, kicadCli?: string, cacheFile: string | null = cachePath(schematic)): Promise<string> {
-  const cli = findKicadCli(kicadCli)
-  installTheme(cli)
+  const run = setUpKicad(findKicadCli(kicadCli))
   const scratch = makeScratch()
   const out = path.join(scratch, "out")
   fs.mkdirSync(out)
   try {
-    await promisify(execFile)(cli.cmd, exportArgs(cli, out, schematic), { timeout: 120000, windowsHide: true })
+    await promisify(execFile)(run.cmd, exportArgs(run, out, schematic), { timeout: 120000, windowsHide: true, env: run.env })
     return collect(out, schematic, hash, cacheFile)
   } catch (e) {
     throw failure(e)
@@ -200,14 +247,13 @@ export async function exportSchematicAsync(schematic: string, hash: string, kica
  * the result in cacheFile unless that's null.
  */
 export function exportText(text: string, fileName: string, hash: string, kicadCli?: string, cacheFile: string | null = null): string {
-  const cli = findKicadCli(kicadCli)
-  installTheme(cli)
+  const run = setUpKicad(findKicadCli(kicadCli))
   const scratch = makeScratch()
   const out = path.join(scratch, "out")
   fs.mkdirSync(out)
   try {
     const schematic = stage(scratch, text, fileName)
-    execFileSync(cli.cmd, exportArgs(cli, out, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 120000, windowsHide: true })
+    execFileSync(run.cmd, exportArgs(run, out, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 120000, windowsHide: true, env: run.env })
     return collect(out, schematic, hash, cacheFile)
   } catch (e) {
     throw failure(e)
@@ -218,14 +264,13 @@ export function exportText(text: string, fileName: string, hash: string, kicadCl
 
 /** The same, without blocking while KiCad runs (for Obsidian, which caches it itself). */
 export async function exportTextAsync(text: string, fileName: string, kicadCli?: string): Promise<string> {
-  const cli = findKicadCli(kicadCli)
-  installTheme(cli)
+  const run = setUpKicad(findKicadCli(kicadCli))
   const scratch = makeScratch()
   const out = path.join(scratch, "out")
   fs.mkdirSync(out)
   try {
     const schematic = stage(scratch, text, fileName)
-    await promisify(execFile)(cli.cmd, exportArgs(cli, out, schematic), { timeout: 120000, windowsHide: true })
+    await promisify(execFile)(run.cmd, exportArgs(run, out, schematic), { timeout: 120000, windowsHide: true, env: run.env })
     return collect(out, schematic, "", null)
   } catch (e) {
     throw failure(e)

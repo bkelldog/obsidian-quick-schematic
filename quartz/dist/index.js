@@ -408,6 +408,31 @@ function findKicadCli(given) {
   }
   throw new KicadMissing("kicad-cli wasn't found (give its path in KICAD_CLI or the plugin's settings)");
 }
+var EMPTY_TABLES = {
+  "sym-lib-table": "(sym_lib_table\n  (version 7)\n)\n",
+  "fp-lib-table": "(fp_lib_table\n  (version 7)\n)\n"
+};
+var kicadConfigDir = () => path.join(os.homedir(), ".cache", "quick-schematic", "kicad-config");
+function setUpKicad(cli) {
+  if (cli.args.length === 0 && isFlatpakWrapper(cli.cmd)) {
+    installTheme(cli);
+    return { cmd: cli.cmd, args: [], env: process.env };
+  }
+  const dir = kicadConfigDir();
+  const versionDir = path.join(dir, cli.version);
+  writeIfChanged(path.join(versionDir, "colors", `${THEME_NAME}.json`), THEME_JSON);
+  for (const [name, table] of Object.entries(EMPTY_TABLES)) {
+    const file = path.join(versionDir, name);
+    if (!fs.existsSync(file)) writeIfChanged(file, table);
+  }
+  const args = cli.args.length > 0 ? [cli.args[0], `--env=KICAD_CONFIG_HOME=${dir}`, ...cli.args.slice(1)] : [];
+  return { cmd: cli.cmd, args, env: { ...process.env, KICAD_CONFIG_HOME: dir } };
+}
+function writeIfChanged(file, text) {
+  if (fs.existsSync(file) && fs.readFileSync(file, "utf8") === text) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
 function installTheme(cli) {
   const home = os.homedir();
   const native = process.platform === "win32" ? path.join(process.env.APPDATA ?? path.join(home, "AppData", "Roaming"), "kicad") : process.platform === "darwin" ? path.join(home, "Library", "Preferences", "kicad") : path.join(process.env.XDG_CONFIG_HOME ?? path.join(home, ".config"), "kicad");
@@ -423,9 +448,9 @@ function installTheme(cli) {
     fs.writeFileSync(file, THEME_JSON);
   }
 }
-function exportArgs(cli, scratch, schematic) {
+function exportArgs(run, scratch, schematic) {
   return [
-    ...cli.args,
+    ...run.args,
     "sch",
     "export",
     "svg",
@@ -474,13 +499,12 @@ function stage(scratch, text, fileName) {
   return schematic;
 }
 function exportSchematic(schematic, hash, kicadCli, cacheFile = cachePath(schematic)) {
-  const cli = findKicadCli(kicadCli);
-  installTheme(cli);
+  const run = setUpKicad(findKicadCli(kicadCli));
   const scratch = makeScratch();
   const out = path.join(scratch, "out");
   fs.mkdirSync(out);
   try {
-    execFileSync(cli.cmd, exportArgs(cli, out, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 12e4, windowsHide: true });
+    execFileSync(run.cmd, exportArgs(run, out, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 12e4, windowsHide: true, env: run.env });
     return collect(out, schematic, hash, cacheFile);
   } catch (e) {
     throw failure(e);
@@ -489,14 +513,13 @@ function exportSchematic(schematic, hash, kicadCli, cacheFile = cachePath(schema
   }
 }
 function exportText(text, fileName, hash, kicadCli, cacheFile = null) {
-  const cli = findKicadCli(kicadCli);
-  installTheme(cli);
+  const run = setUpKicad(findKicadCli(kicadCli));
   const scratch = makeScratch();
   const out = path.join(scratch, "out");
   fs.mkdirSync(out);
   try {
     const schematic = stage(scratch, text, fileName);
-    execFileSync(cli.cmd, exportArgs(cli, out, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 12e4, windowsHide: true });
+    execFileSync(run.cmd, exportArgs(run, out, schematic), { stdio: ["ignore", "pipe", "pipe"], timeout: 12e4, windowsHide: true, env: run.env });
     return collect(out, schematic, hash, cacheFile);
   } catch (e) {
     throw failure(e);

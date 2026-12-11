@@ -1,0 +1,28 @@
+{
+  "name": "quick-schematic",
+  "version": "0.1.0",
+  "description": "Quartz plugin: draws KiCad schematics in schematic code blocks, as SVG coloured by the site's theme.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "quartz": {
+    "name": "quick-schematic",
+    "displayName": "Quick Schematic",
+    "category": "transformer",
+    "quartzVersion": ">=5.0.0",
+    "dependencies": [],
+    "defaultOrder": 1,
+    "defaultEnabled": true,
+    "defaultOptions": {}
+  }
+}

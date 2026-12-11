@@ -1,0 +1,4 @@
+# The Quartz plugin's bundle is built output, committed so Quartz can install
+# it from GitHub. Keep it LF everywhere so CI's rebuild compares cleanly, and
+# fold it in diffs on GitHub.
+quartz/dist/** text eol=lf linguist-generated=true

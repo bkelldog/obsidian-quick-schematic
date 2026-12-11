@@ -1,0 +1,121 @@
+/* Quick Schematic. Every drawn element carries a class named after its KiCad
+   colour-theme entry: sch-<entry> for its stroke, sch-<entry>-fill for its
+   fill. Colours come from the Obsidian theme, so light and dark both work.
+   Any entry can come as a fill (KiCad fills a symbol's shapes "with the
+   outline colour", for instance a battery's plates), so every entry styles
+   both; an unstyled one would stay black and vanish in dark mode. */
+
+.quick-schematic {
+  margin: 0.5em 0;
+  text-align: center;
+}
+
+.quick-schematic figcaption {
+  margin-top: 0.3em;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  font-style: italic;
+}
+
+.quick-schematic-svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.quick-schematic-note {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  text-align: center;
+}
+
+.quick-schematic-error {
+  color: var(--text-error);
+}
+
+/* Anything KiCad drew in plain black */
+.quick-schematic-svg .sch-default { stroke: var(--text-normal); }
+.quick-schematic-svg .sch-default-fill { fill: var(--text-normal); }
+
+/* Connections */
+.quick-schematic-svg .sch-wire,
+.quick-schematic-svg .sch-bus,
+.quick-schematic-svg .sch-junction,
+.quick-schematic-svg .sch-bus-junction,
+.quick-schematic-svg .sch-hop-over { stroke: var(--text-muted); }
+.quick-schematic-svg .sch-wire-fill,
+.quick-schematic-svg .sch-bus-fill,
+.quick-schematic-svg .sch-junction-fill,
+.quick-schematic-svg .sch-bus-junction-fill,
+.quick-schematic-svg .sch-hop-over-fill { fill: var(--text-muted); }
+.quick-schematic-svg .sch-no-connect { stroke: var(--text-faint); }
+.quick-schematic-svg .sch-no-connect-fill { fill: var(--text-faint); }
+
+/* Symbols */
+.quick-schematic-svg .sch-component-outline,
+.quick-schematic-svg .sch-pin { stroke: var(--text-normal); }
+.quick-schematic-svg .sch-component-outline-fill,
+.quick-schematic-svg .sch-pin-fill { fill: var(--text-normal); }
+.quick-schematic-svg .sch-component-body { stroke: var(--background-secondary-alt); }
+.quick-schematic-svg .sch-component-body-fill { fill: var(--background-secondary-alt); }
+.quick-schematic-svg .sch-pin-name,
+.quick-schematic-svg .sch-pin-number { stroke: var(--text-faint); }
+.quick-schematic-svg .sch-pin-name-fill,
+.quick-schematic-svg .sch-pin-number-fill { fill: var(--text-faint); }
+
+/* Text beside symbols */
+.quick-schematic-svg .sch-reference { stroke: var(--text-accent); }
+.quick-schematic-svg .sch-reference-fill { fill: var(--text-accent); }
+.quick-schematic-svg .sch-value,
+.quick-schematic-svg .sch-fields { stroke: var(--text-muted); }
+.quick-schematic-svg .sch-value-fill,
+.quick-schematic-svg .sch-fields-fill { fill: var(--text-muted); }
+.quick-schematic-svg .sch-hidden { stroke: var(--text-faint); }
+.quick-schematic-svg .sch-hidden-fill { fill: var(--text-faint); }
+
+/* Net labels and notes */
+.quick-schematic-svg .sch-label-local,
+.quick-schematic-svg .sch-label-global,
+.quick-schematic-svg .sch-label-hier,
+.quick-schematic-svg .sch-netclass-flag { stroke: var(--color-red); }
+.quick-schematic-svg .sch-label-local-fill,
+.quick-schematic-svg .sch-label-global-fill,
+.quick-schematic-svg .sch-label-hier-fill,
+.quick-schematic-svg .sch-netclass-flag-fill { fill: var(--color-red); }
+.quick-schematic-svg .sch-note,
+.quick-schematic-svg .sch-private-note,
+.quick-schematic-svg .sch-rule-area { stroke: var(--text-faint); }
+.quick-schematic-svg .sch-note-fill,
+.quick-schematic-svg .sch-private-note-fill,
+.quick-schematic-svg .sch-rule-area-fill { fill: var(--text-faint); }
+.quick-schematic-svg .sch-note-background { stroke: var(--background-modifier-hover); }
+.quick-schematic-svg .sch-note-background-fill { fill: var(--background-modifier-hover); }
+
+/* Hierarchical sheets */
+.quick-schematic-svg .sch-sheet,
+.quick-schematic-svg .sch-sheet-label,
+.quick-schematic-svg .sch-sheet-name,
+.quick-schematic-svg .sch-sheet-filename,
+.quick-schematic-svg .sch-sheet-fields { stroke: var(--text-muted); }
+.quick-schematic-svg .sch-sheet-fill,
+.quick-schematic-svg .sch-sheet-label-fill,
+.quick-schematic-svg .sch-sheet-name-fill,
+.quick-schematic-svg .sch-sheet-filename-fill,
+.quick-schematic-svg .sch-sheet-fields-fill { fill: var(--text-muted); }
+.quick-schematic-svg .sch-sheet-background { stroke: var(--background-primary); }
+.quick-schematic-svg .sch-sheet-background-fill { fill: var(--background-primary); }
+
+/* Markers */
+.quick-schematic-svg .sch-dnp-marker,
+.quick-schematic-svg .sch-erc-error { stroke: var(--color-red); }
+.quick-schematic-svg .sch-dnp-marker-fill,
+.quick-schematic-svg .sch-erc-error-fill { fill: var(--color-red); }
+.quick-schematic-svg .sch-erc-warning { stroke: var(--color-orange); }
+.quick-schematic-svg .sch-erc-warning-fill { fill: var(--color-orange); }
+.quick-schematic-svg .sch-excluded-from-sim,
+.quick-schematic-svg .sch-worksheet { stroke: var(--text-faint); }
+.quick-schematic-svg .sch-excluded-from-sim-fill,
+.quick-schematic-svg .sch-worksheet-fill { fill: var(--text-faint); }
+.quick-schematic-svg .sch-aux-items { stroke: var(--text-muted); }
+.quick-schematic-svg .sch-aux-items-fill { fill: var(--text-muted); }
